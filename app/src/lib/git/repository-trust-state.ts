@@ -209,6 +209,30 @@ export function buildRepositoryGitPolicy(
   }
 }
 
+/**
+ * The arguments of every Git call that looks at a repository before it has a
+ * policy (the trust inspection, which runs Git directly and not through the
+ * policy). Such a call must not start anything the repository names: a
+ * `core.fsmonitor` program is started by `ls-files` as well as by `status`,
+ * so it is switched off along with the hooks and the untracked cache. Placed
+ * before the command, a `-c` wins over every file.
+ */
+export function getInspectionArguments(): ReadonlyArray<string> {
+  return [
+    '--no-pager',
+    '-c',
+    'safe.bareRepository=explicit',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    `core.hooksPath=${getEmptyHooksDirectory()}`,
+    '-c',
+    'core.untrackedCache=false',
+    '-c',
+    'submodule.recurse=false',
+  ]
+}
+
 /** What every Git run gets, trusted or not. */
 export const AlwaysArguments: ReadonlyArray<string> = [
   '--no-pager',

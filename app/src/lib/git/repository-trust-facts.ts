@@ -11,7 +11,10 @@ import {
   isNetworkPath,
   parseGitFile,
 } from './repository-trust-paths'
-import { setRepositoryRefusal } from './repository-trust-state'
+import {
+  getInspectionArguments,
+  setRepositoryRefusal,
+} from './repository-trust-state'
 import * as Path from 'path'
 import {
   findRepositoryFindings,
@@ -22,7 +25,11 @@ import {
   sha256Hex,
 } from './repository-trust'
 
-const ReadOnly = ['--no-pager', '-c', 'safe.bareRepository=explicit']
+/**
+ * Every call here runs Git directly, outside the policy: nothing the
+ * repository names (its file system monitor, its hooks) may start.
+ */
+const readOnly = () => getInspectionArguments()
 
 /** A hook larger than this is hashed by its first part and its size. */
 const MaxHookBytes = 5 * 1024 * 1024
@@ -125,7 +132,7 @@ async function findSubmoduleDirectories(
   await collectModuleDirectories(Path.join(commonDir, 'modules'), found)
 
   const staged = await exec(
-    [...ReadOnly, 'ls-files', '--stage', '-z'],
+    [...readOnly(), 'ls-files', '--stage', '-z'],
     path
   ).catch(() => null)
 
@@ -187,7 +194,7 @@ async function readSubmoduleConfig(
 ): Promise<ReadonlyArray<IConfigEntry>> {
   const result = await exec(
     [
-      ...ReadOnly,
+      ...readOnly(),
       'config',
       '--list',
       '--show-origin',
@@ -220,13 +227,13 @@ export async function readRepositoryFindings(
   path: string
 ): Promise<IRepositoryFindings | null> {
   const config = await exec(
-    [...ReadOnly, 'config', '--list', '--show-origin', '--show-scope', '-z'],
+    [...readOnly(), 'config', '--list', '--show-origin', '--show-scope', '-z'],
     path
   ).catch(() => null)
 
   const dirs = await exec(
     [
-      ...ReadOnly,
+      ...readOnly(),
       'rev-parse',
       '--show-toplevel',
       '--git-dir',

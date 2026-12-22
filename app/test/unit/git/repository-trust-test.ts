@@ -23,6 +23,7 @@ import { createCommit } from '../../../src/lib/git/commit'
 import { checkoutBranch } from '../../../src/lib/git/checkout'
 import { getBranches } from '../../../src/lib/git/for-each-ref'
 import { readRepositoryFindings } from '../../../src/lib/git/repository-trust-facts'
+import { findNetworkPaths } from '../../../src/lib/git/repository-trust-paths'
 import {
   describeFindings,
   hasFindings,
@@ -756,5 +757,24 @@ describe('repository trust: submodules, protocols and unknown paths', () => {
       ),
       false
     )
+  })
+})
+
+describe('repository trust: looking at a repository runs nothing it names', () => {
+  it('starts no core.fsmonitor program while the repository is read, before anything is asked', async t => {
+    const f = await fixture(t)
+    await run(['config', 'core.fsmonitor', marks(f.marker)], f.repo.path)
+
+    // Control: Git's ls-files starts the monitor, as the inspection would without its switches.
+    await removeMarker(f)
+    await exec(['ls-files', '--stage', '-z'], f.repo.path)
+    assert.equal(await exists(f.marker), true, 'the vector is not real')
+
+    await removeMarker(f)
+    assert.deepEqual(await findNetworkPaths(f.repo.path), [])
+    const findings = await readRepositoryFindings(f.repo.path)
+    assert.ok(findings)
+    assert.equal(hasFindings(findings), true, 'the monitor is asked about')
+    assert.equal(await exists(f.marker), false, 'the monitor ran')
   })
 })

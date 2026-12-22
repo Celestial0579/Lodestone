@@ -555,6 +555,7 @@ describe('repository trust: transport keys', () => {
     ['http.sslVerify', 'false'],
     ['http.proxy', 'http://127.0.0.1:9'],
     ['url.http://127.0.0.1:9/.insteadOf', 'https://example.com/'],
+    ['lfs.url', 'http://127.0.0.1:9/x.git/info/lfs'],
   ]) {
     it(`${key} blocks fetch and push of an untrusted repository, not local work`, async t => {
       const f = await fixture(t)
@@ -776,5 +777,76 @@ describe('repository trust: looking at a repository runs nothing it names', () =
     assert.ok(findings)
     assert.equal(hasFindings(findings), true, 'the monitor is asked about')
     assert.equal(await exists(f.marker), false, 'the monitor ran')
+  })
+})
+
+/** Whether Git here has Git LFS installed as a filter, as the app sets it up. */
+async function hasLfsFilter(cwd: string) {
+  const r = await exec(['config', '--get', 'filter.lfs.process'], cwd)
+  return r.exitCode === 0 && r.stdout.includes('git-lfs')
+}
+
+describe('repository trust: Git LFS', () => {
+  /** A repository with a file stored through LFS, changed in the work tree so that Git cleans it again. */
+  async function lfsFixture(t: TestContext) {
+    const f = await fixture(t)
+    if (!(await hasLfsFilter(f.repo.path))) {
+      return null
+    }
+    await writeFile(join(f.repo.path, '.gitattributes'), '*.bin filter=lfs\n')
+    await writeFile(join(f.repo.path, 'a.bin'), 'hello\n')
+    await run(['add', '.gitattributes', 'a.bin'], f.repo.path)
+    await run(['commit', '-q', '-m', 'lfs'], f.repo.path)
+
+    const prog = join(f.base, 'ext.sh')
+    await writeFile(prog, `#!/bin/sh\n${marks(f.marker)}\ncat\n`)
+    await chmod(prog, 0o755)
+    await run(
+      ['config', 'lfs.extension.evil.clean', `sh ${shPath(prog)} %f`],
+      f.repo.path
+    )
+    await run(['config', 'lfs.extension.evil.smudge', 'cat'], f.repo.path)
+    await run(['config', 'lfs.extension.evil.priority', '0'], f.repo.path)
+
+    // Same size, newer time: Git has to hash the file again, through LFS.
+    const file = join(f.repo.path, 'a.bin')
+    await writeFile(file, 'hellp\n')
+    const later = new Date(Date.now() + 60_000)
+    await utimes(file, later, later)
+    return f
+  }
+
+  it('asks about an LFS extension and runs it neither on status nor on diff while untrusted', async t => {
+    const f = await lfsFixture(t)
+    if (f === null) {
+      t.skip('Git here has no Git LFS filter')
+      return
+    }
+
+    const findings = await readRepositoryFindings(f.repo.path)
+    assert.ok(findings)
+    assert.equal(hasFindings(findings), true, 'the extension is asked about')
+    setRepositoryGitPolicy(
+      f.repo.path,
+      buildRepositoryGitPolicy('untrusted', findings)
+    )
+    t.after(() => setRepositoryGitPolicy(f.repo.path, null))
+
+    await removeMarker(f)
+    const s = await getStatus(f.repo)
+    assert.ok(s, 'status still works')
+    const changed = s.workingDirectory.files.find(x => x.path === 'a.bin')
+    assert.ok(changed)
+    await getWorkingDirectoryDiff(f.repo, changed)
+    assert.equal(await exists(f.marker), false, 'the extension ran')
+
+    // Control: as the Git command line does it, the extension runs.
+    setRepositoryGitPolicy(
+      f.repo.path,
+      buildRepositoryGitPolicy('trusted', findings)
+    )
+    await removeMarker(f)
+    await exec(['diff', '--stat'], f.repo.path)
+    assert.equal(await exists(f.marker), true, 'the vector is not real')
   })
 })

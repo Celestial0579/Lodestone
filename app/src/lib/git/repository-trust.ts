@@ -79,6 +79,12 @@ const CommandKeyPatterns: ReadonlyArray<RegExp> = [
   /^gpg\.ssh\.defaultkeycommand$/,
   /^remote\..+\.(uploadpack|receivepack)$/,
   /^core\.alternaterefscommand$/,
+  // Git LFS, which the app installs as a global filter, starts these itself:
+  // an extension's programs on every clean and smudge, a custom transfer
+  // agent on every transfer.
+  /^lfs\.extension\..+\.(clean|smudge)$/,
+  /^lfs\.customtransfer\..+\.(path|args)$/,
+  /^lfs\.(.+\.)?standalonetransferagent$/,
 ]
 
 /** Keys that change where Git connects or what it trusts when it does. */
@@ -86,6 +92,9 @@ const TransportKeyPatterns: ReadonlyArray<RegExp> = [
   /^http\.(sslverify|sslcainfo|sslcapath|proxy|cookiefile|savecookies)$/,
   /^http\..+\.(sslverify|sslcainfo|sslcapath|proxy|cookiefile|savecookies)$/,
   /^url\..+\.(insteadof|pushinsteadof)$/,
+  // The server Git LFS talks to.
+  /^lfs\.(url|pushurl)$/,
+  /^remote\..+\.(lfsurl|lfspushurl)$/,
   // protocol.ext.allow=always lets an ext:: remote run a command.
   /^protocol\..+$/,
 ]
@@ -114,6 +123,11 @@ export function isCommandKey(entry: IConfigEntry): boolean {
 
   return matches(entry.key, CommandKeyPatterns)
 }
+
+/** Whether a key belongs to Git LFS: its own section, or a remote's LFS server. */
+const isLfsKey = (key: string) =>
+  /^lfs\./.test(key.toLowerCase()) ||
+  /^remote\..+\.(lfsurl|lfspushurl)$/.test(key.toLowerCase())
 
 /** Whether this entry changes where Git connects or what it trusts. */
 export function isTransportKey(entry: IConfigEntry): boolean {
@@ -230,6 +244,9 @@ function neutralValue(key: string, emptyHooksDirectory: string): string {
   if (/^filter\..+\.(clean|smudge)$/.test(k)) {
     return 'cat'
   }
+  if (/^lfs\.extension\..+\.(clean|smudge)$/.test(k)) {
+    return 'cat'
+  }
   if (k === 'gpg.program') {
     return 'gpg'
   }
@@ -270,6 +287,21 @@ export function getOverrideArguments(
   keys.set('core.fsmonitor', 'false')
   // Nothing goes into a submodule, whose own configuration is not the one asked about.
   keys.set('submodule.recurse', 'false')
+
+  // A repository that sets Git LFS's programs or server gets no LFS at all:
+  // the global filter is switched off, so git-lfs does not start, runs none of
+  // the repository's extensions and downloads nothing from its server. Files
+  // are read and written as they are in Git, pointers included.
+  if (
+    [...findings.commandEntries, ...findings.transportEntries].some(e =>
+      isLfsKey(e.key)
+    )
+  ) {
+    keys.set('filter.lfs.process', '')
+    keys.set('filter.lfs.clean', '')
+    keys.set('filter.lfs.smudge', '')
+    keys.set('filter.lfs.required', 'false')
+  }
 
   return [...keys].flatMap(([key, value]) => ['-c', `${key}=${value}`])
 }

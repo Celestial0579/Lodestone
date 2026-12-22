@@ -82,6 +82,12 @@ describe('which keys run programs', () => {
     'remote.origin.uploadpack',
     'remote.origin.receivepack',
     'CORE.SSHCOMMAND',
+    'lfs.extension.evil.clean',
+    'lfs.extension.evil.smudge',
+    'lfs.customtransfer.evil.path',
+    'lfs.customtransfer.evil.args',
+    'lfs.standaloneTransferAgent',
+    'lfs.https://example.com/x.git/info/lfs.standaloneTransferAgent',
   ]
 
   for (const key of commands) {
@@ -133,6 +139,10 @@ describe('which keys change the transport', () => {
     'url.https://evil.example/.pushInsteadOf',
     'http.cookieFile',
     'http.saveCookies',
+    'lfs.url',
+    'lfs.pushurl',
+    'remote.origin.lfsurl',
+    'remote.origin.lfspushurl',
   ]) {
     it(`${key} does`, () => assert.equal(isTransportKey(entry(key)), true))
   }
@@ -305,6 +315,38 @@ describe('getOverrideArguments', () => {
       '-c',
       'submodule.recurse=false',
     ])
+  })
+
+  it('switches Git LFS off for a repository that sets its programs or its server', () => {
+    for (const e of [
+      entry('lfs.extension.evil.clean', 'touch /x'),
+      entry('lfs.customtransfer.evil.path', 'touch /x'),
+      entry('lfs.url', 'https://evil.example/lfs'),
+      entry('remote.origin.lfsurl', 'https://evil.example/lfs'),
+    ]) {
+      const pairs = getOverrideArguments(
+        findRepositoryFindings([e], []),
+        '/empty'
+      ).filter((_, i) => i % 2 === 1)
+      assert.ok(pairs.includes('filter.lfs.process='), e.key)
+      assert.ok(pairs.includes('filter.lfs.clean='), e.key)
+      assert.ok(pairs.includes('filter.lfs.smudge='), e.key)
+      assert.ok(pairs.includes('filter.lfs.required=false'), e.key)
+    }
+
+    const pairs = getOverrideArguments(
+      findRepositoryFindings([entry('lfs.extension.evil.clean', 'x')], []),
+      '/empty'
+    ).filter((_, i) => i % 2 === 1)
+    assert.ok(pairs.includes('lfs.extension.evil.clean=cat'))
+  })
+
+  it('leaves Git LFS alone for a repository that sets none of its keys', () => {
+    const pairs = getOverrideArguments(
+      findRepositoryFindings([entry('core.sshCommand', 'touch /x')], []),
+      '/empty'
+    )
+    assert.ok(!pairs.some(a => a.startsWith('filter.lfs.')))
   })
 
   it('neutralises core.alternateRefsCommand and treats protocol.* as a transport key', () => {

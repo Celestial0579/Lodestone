@@ -11,7 +11,16 @@ import { afterEach, describe, it, TestContext } from 'node:test'
 import assert from 'node:assert'
 import { exec } from 'dugite'
 import { createServer, Server } from 'http'
-import { chmod, mkdir, stat, utimes, writeFile } from 'fs/promises'
+import { createHash } from 'crypto'
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'fs/promises'
 import { join } from 'path'
 import { createTempDirectory } from '../../helpers/temp'
 import { Repository } from '../../../src/models/repository'
@@ -283,6 +292,30 @@ const vectors: ReadonlyArray<IVector> = [
         await script(join(dir, h), f.marker)
       }
       await run(['config', 'core.hooksPath', dir], f.repo.path)
+    },
+    operations: [fetchOp, commitOp, checkoutOp],
+  },
+  {
+    // Git 2.54 and later run a hook set in the configuration whatever
+    // core.hooksPath says. The name may hold dots and `=`.
+    key: 'hook.<name>.command',
+    setup: async f => {
+      for (const name of ['lint.pre', 'a=b']) {
+        for (const event of [
+          'pre-commit',
+          'post-checkout',
+          'reference-transaction',
+        ]) {
+          await run(
+            ['config', '--add', `hook.${name}.event`, event],
+            f.repo.path
+          )
+        }
+        await run(
+          ['config', `hook.${name}.command`, marks(f.marker)],
+          f.repo.path
+        )
+      }
     },
     operations: [fetchOp, commitOp, checkoutOp],
   },
@@ -800,6 +833,44 @@ describe('repository trust: looking at a repository runs nothing it names', () =
     )
     assert.ok(names.length <= 260, `${names.length} files looked at`)
   })
+
+  it('reads a large hook only in part, and files Git does not run only up to a total', async t => {
+    const f = await fixture(t)
+    const dir = join(f.base, 'big-hooks')
+    await mkdir(dir)
+    const MiB = 1024 * 1024
+    const size = 6 * MiB
+    const contents = new Map<string, Buffer>()
+    for (const [name, fill] of [
+      ['pre-commit', 'p'],
+      ['o1.bin', '1'],
+      ['o2.bin', '2'],
+      ['o3.bin', '3'],
+      ['o4.bin', '4'],
+    ]) {
+      const bytes = Buffer.alloc(size, fill)
+      contents.set(name, bytes)
+      await writeFile(join(dir, name), bytes)
+    }
+    await run(['config', 'core.hooksPath', dir], f.repo.path)
+
+    const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
+    /** A file over 5 MiB is known by its first 5 MiB and its size. */
+    const headAndSize = (b: Buffer) =>
+      sha(Buffer.concat([b.subarray(0, 5 * MiB), Buffer.from(`size:${size}`)]))
+
+    const findings = await readRepositoryFindings(f.repo.path)
+    assert.ok(findings)
+    const hash = (name: string) =>
+      findings.hooks.find(h => h.name === `core.hooksPath/${name}`)?.sha256
+
+    assert.equal(hash('pre-commit'), headAndSize(contents.get('pre-commit')!))
+    // 15 MiB of files Git does not run are read; the next would pass 16 MiB.
+    for (const name of ['o1.bin', 'o2.bin', 'o3.bin']) {
+      assert.equal(hash(name), headAndSize(contents.get(name)!), name)
+    }
+    assert.equal(hash('o4.bin'), sha(Buffer.from(`size:${size}`)))
+  })
 })
 
 /** Whether Git here has Git LFS installed as a filter, as the app sets it up. */
@@ -812,9 +883,10 @@ describe('repository trust: Git LFS', () => {
   /** A repository with a file stored through LFS, changed in the work tree so that Git cleans it again. */
   async function lfsFixture(t: TestContext) {
     const f = await fixture(t)
-    if (!(await hasLfsFilter(f.repo.path))) {
-      return null
-    }
+    assert.ok(
+      await hasLfsFilter(f.repo.path),
+      "Git here has no Git LFS filter; the app's Git always has one"
+    )
     await writeFile(join(f.repo.path, '.gitattributes'), '*.bin filter=lfs\n')
     await writeFile(join(f.repo.path, 'a.bin'), 'hello\n')
     await run(['add', '.gitattributes', 'a.bin'], f.repo.path)
@@ -840,10 +912,6 @@ describe('repository trust: Git LFS', () => {
 
   it('asks about an LFS extension and runs it neither on status nor on diff while untrusted', async t => {
     const f = await lfsFixture(t)
-    if (f === null) {
-      t.skip('Git here has no Git LFS filter')
-      return
-    }
 
     const findings = await readRepositoryFindings(f.repo.path)
     assert.ok(findings)
@@ -869,6 +937,105 @@ describe('repository trust: Git LFS', () => {
     )
     await removeMarker(f)
     await exec(['diff', '--stat'], f.repo.path)
+    assert.equal(await exists(f.marker), true, 'the vector is not real')
+  })
+
+  /**
+   * A repository with a file stored through LFS whose object is not on this
+   * machine (as after a clone without LFS), so that a checkout of it would
+   * download.
+   */
+  async function lfsWithoutObject(t: TestContext) {
+    const f = await fixture(t)
+    assert.ok(
+      await hasLfsFilter(f.repo.path),
+      "Git here has no Git LFS filter; the app's Git always has one"
+    )
+    await writeFile(join(f.repo.path, '.gitattributes'), '*.bin filter=lfs\n')
+    await writeFile(join(f.repo.path, 'a.bin'), 'hello\n')
+    await run(['add', '.gitattributes', 'a.bin'], f.repo.path)
+    await run(['commit', '-q', '-m', 'lfs'], f.repo.path)
+    await rm(join(f.repo.path, '.git', 'lfs', 'objects'), {
+      recursive: true,
+      force: true,
+    })
+    await rm(join(f.repo.path, 'a.bin'))
+    return f
+  }
+
+  const isPointer = (text: string) =>
+    text.startsWith('version https://git-lfs.github.com/spec/v1')
+
+  it('keeps storing LFS files as pointers when an untrusted repository only names its LFS server', async t => {
+    const f = await lfsWithoutObject(t)
+    await run(
+      ['config', 'lfs.url', 'http://127.0.0.1:9/x.git/info/lfs'],
+      f.repo.path
+    )
+    const findings = await readRepositoryFindings(f.repo.path)
+    assert.ok(findings)
+    assert.equal(hasFindings(findings), true, 'the server is asked about')
+    setRepositoryGitPolicy(
+      f.repo.path,
+      buildRepositoryGitPolicy('untrusted', findings)
+    )
+    t.after(() => setRepositoryGitPolicy(f.repo.path, null))
+
+    // A checkout of a file whose object is missing writes the pointer and
+    // connects to nothing.
+    await git(['checkout', 'HEAD', '--', 'a.bin'], f.repo.path, 'test')
+    assert.ok(isPointer(await readFile(join(f.repo.path, 'a.bin'), 'utf8')))
+
+    // A commit still goes through LFS: the file is stored as a pointer, not
+    // as it is.
+    await writeFile(join(f.repo.path, 'a.bin'), 'hellq\n')
+    const s = await getStatus(f.repo)
+    const changed = s?.workingDirectory.files.filter(x => x.path === 'a.bin')
+    assert.ok(changed && changed.length === 1)
+    await createCommit(f.repo, 'lfs change', changed)
+    const stored = await run(['cat-file', '-p', 'HEAD:a.bin'], f.repo.path)
+    assert.ok(isPointer(stored), `stored as: ${stored.slice(0, 40)}`)
+
+    // Control: as the Git command line does it, the checkout downloads, from
+    // a server that is not there.
+    await rm(join(f.repo.path, 'a.bin'))
+    await rm(join(f.repo.path, '.git', 'lfs', 'objects'), {
+      recursive: true,
+      force: true,
+    })
+    const plain = await exec(['checkout', 'HEAD', '--', 'a.bin'], f.repo.path)
+    assert.notEqual(plain.exitCode, 0, 'the download is not real')
+  })
+
+  it('starts no LFS transfer agent of an untrusted repository', async t => {
+    const f = await lfsWithoutObject(t)
+    const agent = join(f.base, 'agent.sh')
+    await writeFile(agent, `#!/bin/sh\n${marks(f.marker)}\nexit 1\n`)
+    await chmod(agent, 0o755)
+    await run(['config', 'lfs.customtransfer.evil.path', 'sh'], f.repo.path)
+    await run(
+      ['config', 'lfs.customtransfer.evil.args', shPath(agent)],
+      f.repo.path
+    )
+    await run(['config', 'lfs.standalonetransferagent', 'evil'], f.repo.path)
+
+    const findings = await readRepositoryFindings(f.repo.path)
+    assert.ok(findings)
+    assert.equal(hasFindings(findings), true, 'the agent is asked about')
+    setRepositoryGitPolicy(
+      f.repo.path,
+      buildRepositoryGitPolicy('untrusted', findings)
+    )
+    t.after(() => setRepositoryGitPolicy(f.repo.path, null))
+
+    await removeMarker(f)
+    await git(['checkout', 'HEAD', '--', 'a.bin'], f.repo.path, 'test')
+    assert.equal(await exists(f.marker), false, 'the agent ran')
+    assert.ok(isPointer(await readFile(join(f.repo.path, 'a.bin'), 'utf8')))
+
+    // Control: as the Git command line does it, the agent runs.
+    await rm(join(f.repo.path, 'a.bin'))
+    await exec(['checkout', 'HEAD', '--', 'a.bin'], f.repo.path)
     assert.equal(await exists(f.marker), true, 'the vector is not real')
   })
 })

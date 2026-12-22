@@ -85,6 +85,10 @@ const CommandKeyPatterns: ReadonlyArray<RegExp> = [
   /^lfs\.extension\..+\.(clean|smudge)$/,
   /^lfs\.customtransfer\..+\.(path|args)$/,
   /^lfs\.(.+\.)?standalonetransferagent$/,
+  // Hooks set in the configuration (Git 2.54 and later): the command runs on
+  // the events named, whatever core.hooksPath says. A repository that only
+  // names the events hooks a command set elsewhere onto its own operations.
+  /^hook\..+\.(command|event)$/,
 ]
 
 /** Keys that change where Git connects or what it trusts when it does. */
@@ -130,6 +134,27 @@ export function isCommandKey(entry: IConfigEntry): boolean {
 const isLfsKey = (key: string) =>
   /^lfs\./.test(key.toLowerCase()) ||
   /^remote\..+\.(lfsurl|lfspushurl)$/.test(key.toLowerCase())
+
+/** Whether the repository sets any of Git LFS's keys, programs or server. */
+export const setsLfsKeys = (findings: IRepositoryFindings) =>
+  [...findings.commandEntries, ...findings.transportEntries].some(e =>
+    isLfsKey(e.key)
+  )
+
+/**
+ * The environment variable that holds `false` for the hooks set in the
+ * configuration that an untrusted repository names (see getOverrideArguments).
+ */
+export const ConfigFalseVariable = 'LODESTONE_CONFIG_FALSE'
+
+/**
+ * The name of a hook set in the configuration, `hook.<name>.command` or
+ * `hook.<name>.event`, as written (the name may hold dots), or null.
+ */
+function configHookName(key: string): string | null {
+  const m = /^hook\.(.+)\.(command|event)$/i.exec(key)
+  return m === null ? null : m[1]
+}
 
 /** Whether this entry changes where Git connects or what it trusts. */
 export function isTransportKey(entry: IConfigEntry): boolean {
@@ -278,9 +303,15 @@ export function getOverrideArguments(
   emptyHooksDirectory: string
 ): ReadonlyArray<string> {
   const keys = new Map<string, string>()
+  const hooks = new Set<string>()
 
   for (const e of findings.commandEntries) {
-    keys.set(e.key, neutralValue(e.key, emptyHooksDirectory))
+    const hook = configHookName(e.key)
+    if (hook !== null) {
+      hooks.add(hook)
+    } else {
+      keys.set(e.key, neutralValue(e.key, emptyHooksDirectory))
+    }
   }
 
   // Hooks and the file system monitor are off for an untrusted repository,
@@ -290,22 +321,23 @@ export function getOverrideArguments(
   // Nothing goes into a submodule, whose own configuration is not the one asked about.
   keys.set('submodule.recurse', 'false')
 
-  // A repository that sets Git LFS's programs or server gets no LFS at all:
-  // the global filter is switched off, so git-lfs does not start, runs none of
-  // the repository's extensions and downloads nothing from its server. Files
-  // are read and written as they are in Git, pointers included.
-  if (
-    [...findings.commandEntries, ...findings.transportEntries].some(e =>
-      isLfsKey(e.key)
-    )
-  ) {
-    keys.set('filter.lfs.process', '')
-    keys.set('filter.lfs.clean', '')
-    keys.set('filter.lfs.smudge', '')
-    keys.set('filter.lfs.required', 'false')
-  }
+  // Git LFS itself stays on, so that files are still stored as pointers: its
+  // extensions run `cat` and its transfer agents are unset (above), and the
+  // policy's environment keeps it from downloading anything (see
+  // setsLfsKeys).
 
-  return [...keys].flatMap(([key, value]) => ['-c', `${key}=${value}`])
+  // A hook set in the configuration is turned off (an empty command is an
+  // error, not a switch). Its name may hold `=`, which `-c` would take as the
+  // end of the key; --config-env splits at the last `=` instead, and the
+  // policy's environment holds the value.
+  const hookArguments = [...hooks].map(
+    name => `--config-env=hook.${name}.enabled=${ConfigFalseVariable}`
+  )
+
+  return [
+    ...[...keys].flatMap(([key, value]) => ['-c', `${key}=${value}`]),
+    ...hookArguments,
+  ]
 }
 
 /** The keys that block network operations, as written in the repository. */

@@ -6,9 +6,11 @@
 
 import * as Path from 'path'
 import {
+  ConfigFalseVariable,
   getOverrideArguments,
   getTransportBlockKeys,
   IRepositoryFindings,
+  setsLfsKeys,
 } from './repository-trust'
 
 /** What may run in a repository. */
@@ -203,6 +205,12 @@ export function buildRepositoryGitPolicy(
     environment: {
       ...ProtocolEnvironment,
       ...(has(/^core\.gitproxy$/) ? { GIT_PROXY_COMMAND: '' } : {}),
+      // A repository that sets Git LFS's programs or server: git-lfs smudges
+      // what it has, writes a pointer for what it would have to download, and
+      // so connects to no server and starts no transfer agent.
+      ...(setsLfsKeys(findings) ? { GIT_LFS_SKIP_SMUDGE: '1' } : {}),
+      // The value the overrides give a hook set in the configuration.
+      [ConfigFalseVariable]: 'false',
     },
     overridesUploadPack: has(/^remote\..+\.uploadpack$/),
     overridesReceivePack: has(/^remote\..+\.receivepack$/),

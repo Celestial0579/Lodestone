@@ -89,9 +89,11 @@ const CommandKeyPatterns: ReadonlyArray<RegExp> = [
 
 /** Keys that change where Git connects or what it trusts when it does. */
 const TransportKeyPatterns: ReadonlyArray<RegExp> = [
-  /^http\.(sslverify|sslcainfo|sslcapath|proxy|cookiefile|savecookies)$/,
-  /^http\..+\.(sslverify|sslcainfo|sslcapath|proxy|cookiefile|savecookies)$/,
+  /^http\.(sslverify|sslcainfo|sslcapath|proxy|proxyauthmethod|cookiefile|savecookies|curloptresolve)$/,
+  /^http\..+\.(sslverify|sslcainfo|sslcapath|proxy|proxyauthmethod|cookiefile|savecookies|curloptresolve)$/,
   /^url\..+\.(insteadof|pushinsteadof)$/,
+  // A proxy for one remote.
+  /^remote\..+\.(proxy|proxyauthmethod)$/,
   // The server Git LFS talks to.
   /^lfs\.(url|pushurl)$/,
   /^remote\..+\.(lfsurl|lfspushurl)$/,

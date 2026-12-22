@@ -555,6 +555,7 @@ describe('repository trust: transport keys', () => {
     ['http.sslVerify', 'false'],
     ['http.proxy', 'http://127.0.0.1:9'],
     ['url.http://127.0.0.1:9/.insteadOf', 'https://example.com/'],
+    ['remote.origin.proxy', 'http://127.0.0.1:9'],
     ['lfs.url', 'http://127.0.0.1:9/x.git/info/lfs'],
   ]) {
     it(`${key} blocks fetch and push of an untrusted repository, not local work`, async t => {

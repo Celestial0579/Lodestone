@@ -778,6 +778,27 @@ describe('repository trust: looking at a repository runs nothing it names', () =
     assert.equal(hasFindings(findings), true, 'the monitor is asked about')
     assert.equal(await exists(f.marker), false, 'the monitor ran')
   })
+
+  it('reads a large hooks directory only in part, and still sees the hooks Git runs', async t => {
+    const f = await fixture(t)
+    const dir = join(f.base, 'many-hooks')
+    await mkdir(dir)
+    for (let i = 0; i < 300; i++) {
+      await writeFile(join(dir, `a${String(i).padStart(3, '0')}.txt`), 'x')
+    }
+    await script(join(dir, 'pre-commit'), f.marker)
+    await run(['config', 'core.hooksPath', dir], f.repo.path)
+
+    const findings = await readRepositoryFindings(f.repo.path)
+    assert.ok(findings)
+    const names = findings.hooks.map(h => h.name)
+    assert.ok(names.includes('core.hooksPath/pre-commit'), 'the hook is seen')
+    assert.ok(
+      names.some(n => n.includes('the rest was not looked at')),
+      'the limit is a finding'
+    )
+    assert.ok(names.length <= 260, `${names.length} files looked at`)
+  })
 })
 
 /** Whether Git here has Git LFS installed as a filter, as the app sets it up. */

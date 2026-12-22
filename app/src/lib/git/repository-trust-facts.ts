@@ -5,7 +5,8 @@
  */
 
 import { exec } from 'dugite'
-import { lstat, readdir, readFile } from 'fs/promises'
+import { lstat, open, readdir, readFile } from 'fs/promises'
+import { knownHooks } from '../hooks/get-repo-hooks'
 import {
   findNetworkPathsInGitDirectory,
   isNetworkPath,
@@ -34,14 +35,73 @@ const readOnly = () => getInspectionArguments()
 /** A hook larger than this is hashed by its first part and its size. */
 const MaxHookBytes = 5 * 1024 * 1024
 
+/**
+ * Files of a hooks directory that are looked at one by one. A directory with
+ * more is a finding of its own; the rest is not read. A repository's
+ * core.hooksPath can name any directory, a system folder with thousands of
+ * large files included.
+ */
+const MaxHookEntries = 256
+
+/**
+ * How much of the files Git does not run as hooks is read, all together.
+ * Beyond it such a file is known by its size only. The hooks Git runs are
+ * always read (up to MaxHookBytes each).
+ */
+const MaxOtherHookBytes = 16 * 1024 * 1024
+
+/** Whether Git runs a file of this name as a hook (Git for Windows also runs `<hook>.exe`). */
+const KnownHookNames: ReadonlySet<string> = new Set(knownHooks)
+const isKnownHookName = (name: string) =>
+  KnownHookNames.has(name.toLowerCase().replace(/\.exe$/, ''))
+
+/** The first `length` bytes of a file, read without reading the rest. */
+async function readHead(path: string, length: number): Promise<Buffer> {
+  const handle = await open(path, 'r').catch(() => null)
+  if (handle === null) {
+    return Buffer.alloc(0)
+  }
+  try {
+    const buffer = Buffer.alloc(length)
+    let filled = 0
+    while (filled < length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        filled,
+        length - filled,
+        null
+      )
+      if (bytesRead === 0) {
+        break
+      }
+      filled += bytesRead
+    }
+    return buffer.subarray(0, filled)
+  } catch {
+    return Buffer.alloc(0)
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
 async function readHooks(directory: string): Promise<ReadonlyArray<IHookFile>> {
   // Entries as the file system lists them: nothing is followed through a link.
   const entries = await readdir(directory, { withFileTypes: true }).catch(
     () => []
   )
   const hooks = new Array<IHookFile>()
+  const sorted = entries.sort((a, b) => (a.name < b.name ? -1 : 1))
 
-  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+  // The hooks Git runs come first, so that no other file uses up what is read.
+  const ordered = [
+    ...sorted.filter(e => isKnownHookName(e.name)),
+    ...sorted.filter(e => !isKnownHookName(e.name)),
+  ]
+
+  let looked = 0
+  let otherBytes = 0
+
+  for (const entry of ordered) {
     const name = entry.name
     const path = Path.join(directory, name)
 
@@ -51,14 +111,38 @@ async function readHooks(directory: string): Promise<ReadonlyArray<IHookFile>> {
       continue
     }
 
-    const info = entry.isFile() ? await lstat(path).catch(() => null) : null
+    if (!entry.isFile()) {
+      continue
+    }
+
+    if (looked >= MaxHookEntries) {
+      hooks.push({
+        name: `(more than ${MaxHookEntries} files; the rest was not looked at)`,
+        sha256: 'limit',
+      })
+      break
+    }
+    looked++
+
+    const info = await lstat(path).catch(() => null)
 
     if (info === null || !info.isFile()) {
       continue
     }
 
-    const bytes = await readFile(path).catch(() => Buffer.alloc(0))
-    const head = bytes.subarray(0, MaxHookBytes)
+    const length = Math.min(info.size, MaxHookBytes)
+    const known = isKnownHookName(name)
+
+    if (!known && otherBytes + length > MaxOtherHookBytes) {
+      // Git does not run it, and enough has been read: its size stands for it.
+      hooks.push({ name, sha256: sha256Hex(Buffer.from(`size:${info.size}`)) })
+      continue
+    }
+    if (!known) {
+      otherBytes += length
+    }
+
+    const head = await readHead(path, length)
     const sha256 = sha256Hex(
       info.size > MaxHookBytes
         ? Buffer.concat([head, Buffer.from(`size:${info.size}`)])
@@ -67,7 +151,7 @@ async function readHooks(directory: string): Promise<ReadonlyArray<IHookFile>> {
     hooks.push({ name, sha256 })
   }
 
-  return hooks
+  return hooks.sort((a, b) => (a.name < b.name ? -1 : 1))
 }
 
 const isInside = (parent: string, child: string) => {

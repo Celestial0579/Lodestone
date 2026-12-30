@@ -4,6 +4,7 @@ import { createWriteStream } from 'fs'
 import { mkdir, readdir, rm, stat, writeFile } from 'fs/promises'
 import { app, autoUpdater, net } from 'electron'
 import { valid } from 'semver'
+import { getTrustedRoot } from '@sigstore/tuf'
 import { pathExists } from '../lib/path-exists'
 import {
   findUpdateAssets,
@@ -24,6 +25,12 @@ import {
   UpdateGate,
   writeWithBackpressure,
 } from '../lib/forges/update-guard'
+import {
+  getAttestationsURL,
+  getGitHubRepository,
+  MaxAttestationsSize,
+  verifyProvenance,
+} from '../lib/forges/update-provenance'
 import { rootAppDir, updateDotExe } from './squirrel-updater'
 
 /** The release description of a forge is a few kilobytes. */
@@ -192,6 +199,55 @@ async function getReleaseAssets(
   return assets
 }
 
+/**
+ * For a repository on github.com, refuse a package that its release workflow did
+ * not build. Other forges have no attestations; there the sum file is all there
+ * is. If the check cannot be made, the update is refused as well.
+ */
+async function checkProvenance(
+  sourceURL: string,
+  name: string,
+  sha256: string
+) {
+  const repository = getGitHubRepository(sourceURL)
+
+  if (repository === null) {
+    return
+  }
+
+  let reason: string | null
+
+  try {
+    const body = await download(
+      getAttestationsURL(repository, sha256),
+      u => u.startsWith('https://api.github.com/'),
+      MaxAttestationsSize,
+      []
+    )
+    // Sigstore's keys change now and then. They come from its own signed
+    // repository, starting from the root that ships with the app.
+    const trustedRoot = await getTrustedRoot({
+      cachePath: Path.join(app.getPath('userData'), 'sigstore'),
+    })
+
+    reason = verifyProvenance(
+      JSON.parse(body?.toString('utf8') ?? ''),
+      { name, sha256 },
+      repository,
+      trustedRoot
+    )
+  } catch (e) {
+    log.warn(`[updates] could not check the build attestation of ${name}`, e)
+    reason = `The build attestation of ${name} could not be checked.`
+  }
+
+  if (reason !== null) {
+    throw new UpdateRefusedError(
+      `${reason} The download was discarded and nothing was installed.`
+    )
+  }
+}
+
 async function prepare(
   request: IForgeUpdateRequest
 ): Promise<ForgeUpdateResult> {
@@ -284,6 +340,8 @@ async function prepare(
       )
     }
 
+    await checkProvenance(request.sourceURL, assets.package.name, actual)
+
     // The RELEASES file is ours, not the release's: it names the one package
     // that was checked, by the SHA-1 Squirrel checks it against once more.
     const { size } = await stat(packagePath)
@@ -310,7 +368,7 @@ async function prepare(
   }
 
   log.info(
-    `[updates] ${request.version} checked against its SHA-256, handing it to Squirrel`
+    `[updates] ${request.version} passed its checks, handing it to Squirrel`
   )
   gate.holdFeed(directory)
   autoUpdater.setFeedURL({ url: directory })
@@ -320,7 +378,8 @@ async function prepare(
 
 /**
  * Download the full package of a newer release, check it against the sum
- * file of the same release, and hand Squirrel.Windows a feed of it. Squirrel
+ * file of the same release and, on github.com, against its build attestation,
+ * and hand Squirrel.Windows a feed of it. Squirrel
  * then reports through the usual auto updater events. Only one at a time, and
  * none while Squirrel still reads the feed of the last one.
  */

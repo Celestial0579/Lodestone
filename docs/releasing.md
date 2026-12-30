@@ -73,7 +73,9 @@ It is tested like the beta.
 5. Download the artifact and check the files against `SHA256SUMS.txt`.
 6. Tag the built commit `v1.0.3` and push the tag.
 7. Create the release, not as a pre-release, with the same files. The self-update
-   checks the package against the SHA-256 the release lists for it, so
+   checks the package against its build attestation and the SHA-256 the release
+   lists for it. It accepts only a package that _Build the Windows setup for a
+   release_ built on `main`, so
    `SHA256SUMS.txt` and `RELEASES` must be those of this build. The final is
    released by the team lead; betas are published by the sessions that build them.
 8. Check that an installed older release finds it (the main window announces it,

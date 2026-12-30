@@ -127,9 +127,19 @@ files, a download redirected elsewhere and a package that does not match its
 sum are refused. Nothing is installed then, and the notice with a link to the
 release stays, so you can still update by hand.
 
-The builds are unsigned, so the sum protects against a corrupted or swapped
-download, not against someone who can publish releases in the repository you
-chose. Only enter a repository whose releases you trust. Prereleases are not
+For a repository on github.com, the package also needs GitHub's build
+attestation: a signed record, kept in the public log of Sigstore, that the
+release workflow of that repository built this very file from its `main` branch.
+Without one, or if it cannot be checked, the update is refused. For this the app
+asks `api.github.com` for the attestation and `tuf-repo-cdn.sigstore.dev` for
+Sigstore's current keys. The keys are fetched without the proxy settings of your
+system, so where only a proxy leads to the internet, update by hand.
+
+The builds are unsigned. On any other host the sum protects against a corrupted
+or swapped download, not against someone who can publish releases in the
+repository you chose. Only enter a repository whose releases you trust. A fork on
+github.com updates itself only if its own `release-windows.yml` attests its
+releases. Prereleases are not
 offered as updates. If the repository is private, the account you are signed
 in to on that same instance is used to read it. The download then fails, and
 the update has to be made by hand.

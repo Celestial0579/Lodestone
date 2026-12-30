@@ -1,5 +1,11 @@
 {
   "releases": {
+    "1.0.10": [
+      "[Fixed] Adding or opening a repository no longer runs the command in its core.fsmonitor setting before you have answered whether you trust it, nor after you said no",
+      "[Fixed] The trust question now also covers programs that Git LFS starts from the repository's configuration, and hooks defined in the configuration. In an untrusted repository they are switched off, and Git LFS downloads nothing",
+      "[Fixed] An untrusted repository can no longer send its network operations through a proxy or address of its own choosing (remote.<name>.proxy, http.curloptResolve)",
+      "[Fixed] The app no longer hangs on a repository whose hooks folder is very large"
+    ],
     "1.0.9": [
       "[Improved] Update Electron, the runtime Lodestone is built on, from 44.9.1 to 44.11.4: Chromium and V8 security fixes, Node.js 24.22.3, and certificates of revoked eMudhra intermediates are no longer trusted"
     ],

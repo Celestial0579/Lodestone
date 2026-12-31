@@ -67,7 +67,8 @@ It is tested like the beta.
    `app/package-lock.json` (twice; `npm run validate-version` checks it).
    `changelog.json` already holds the entries. Merge this to `main`.
 3. Run _Build the Windows setup for a release_ on that commit. Note the run id.
-4. Run _Smoke test the Windows setup_ with that run id. It must pass without
+4. Run _Smoke test the Windows setup_ with that run id. Its `LAST_RELEASE` has to
+   name the release before this one. It must pass without
    warnings. Run it again if it fails, but find out why a run failed before
    trusting the second one.
 5. Download the artifact and check the files against `SHA256SUMS.txt`.

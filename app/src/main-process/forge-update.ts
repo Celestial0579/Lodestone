@@ -17,6 +17,7 @@ import {
 } from '../lib/forges/update-assets'
 import {
   getGitHubReleaseURL,
+  IForgeUpdateFailure,
   IForgeUpdateRequest,
   IPausable,
   isNewerThanRunning,
@@ -41,15 +42,39 @@ export type ForgeUpdateResult =
   | { readonly kind: 'started' }
   /** This installation cannot update itself, such as a development build. */
   | { readonly kind: 'unsupported' }
-  /** Nothing was handed to Squirrel. `reason` is fit to show the user. */
-  | { readonly kind: 'failed'; readonly reason: string }
+  /** An earlier update is still being applied. */
+  | { readonly kind: 'busy' }
+  /** The release is nothing this app can update itself to. */
+  | { readonly kind: 'unusable'; readonly reason: string }
+  /** Nothing was handed to Squirrel. */
+  | ({ readonly kind: 'failed' } & IForgeUpdateFailure)
 
 /** Where the downloads go: a folder only the user can write to. */
 const updatesDirectory = Path.join(rootAppDir, 'updates')
 
 const gate = new UpdateGate<ForgeUpdateResult>()
 
+/** The release is not to be installed, and trying again does not change that. */
 class UpdateRefusedError extends Error {}
+
+/** The release could not be checked now. A later attempt may find it is fine. */
+class UpdateNotCheckedError extends Error {}
+
+class HTTPStatusError extends Error {
+  public constructor(url: string, public readonly status: number) {
+    super(`${url} answered ${status}.`)
+  }
+}
+
+/** What to tell the user about an error. `otherwise` is for the unexpected. */
+const failure = (e: unknown, otherwise: string): ForgeUpdateResult => ({
+  kind: 'failed',
+  reason:
+    e instanceof UpdateRefusedError || e instanceof UpdateNotCheckedError
+      ? e.message
+      : otherwise,
+  retry: !(e instanceof UpdateRefusedError),
+})
 
 /**
  * Download a file of the update, following redirects only to addresses the
@@ -108,7 +133,7 @@ function download(
 
     request.on('response', response => {
       if (response.statusCode !== 200) {
-        fail(new Error(`${url} answered ${response.statusCode}.`))
+        fail(new HTTPStatusError(url, response.statusCode))
         return
       }
 
@@ -199,10 +224,30 @@ async function getReleaseAssets(
   return assets
 }
 
+/** The attestations GitHub has for a file, or null if it has none. */
+async function getAttestations(repository: string, sha256: string) {
+  try {
+    const body = await download(
+      getAttestationsURL(repository, sha256),
+      u => u.startsWith('https://api.github.com/'),
+      MaxAttestationsSize,
+      []
+    )
+    return JSON.parse(body?.toString('utf8') ?? '') as unknown
+  } catch (e) {
+    // Its way of saying that nobody attested the file.
+    if (e instanceof HTTPStatusError && e.status === 404) {
+      return null
+    }
+    throw e
+  }
+}
+
 /**
  * For a repository on github.com, refuse a package that its release workflow did
  * not build. Other forges have no attestations; there the sum file is all there
- * is. If the check cannot be made, the update is refused as well.
+ * is. If the check cannot be made, nothing is installed either, but the reason
+ * says so, since that is no sign of a bad release.
  */
 async function checkProvenance(
   sourceURL: string,
@@ -215,36 +260,40 @@ async function checkProvenance(
     return
   }
 
-  let reason: string | null
-
-  try {
-    const body = await download(
-      getAttestationsURL(repository, sha256),
-      u => u.startsWith('https://api.github.com/'),
-      MaxAttestationsSize,
-      []
-    )
-    // Sigstore's keys change now and then. They come from its own signed
-    // repository, starting from the root that ships with the app.
-    const trustedRoot = await getTrustedRoot({
-      cachePath: Path.join(app.getPath('userData'), 'sigstore'),
-    })
-
-    reason = verifyProvenance(
-      JSON.parse(body?.toString('utf8') ?? ''),
-      { name, sha256 },
-      repository,
-      trustedRoot
-    )
-  } catch (e) {
+  const notChecked = (host: string, e: Error) => {
     log.warn(`[updates] could not check the build attestation of ${name}`, e)
-    reason = `The build attestation of ${name} could not be checked.`
+    return new UpdateNotCheckedError(
+      `Whether ${name} was built by ${repository} could not be checked, because ${host} did not answer as expected. Nothing was installed.`
+    )
   }
 
-  if (reason !== null) {
-    throw new UpdateRefusedError(
-      `${reason} The download was discarded and nothing was installed.`
+  const attestations = await getAttestations(repository, sha256).catch(e =>
+    Promise.reject(
+      e instanceof UpdateRefusedError ? e : notChecked('api.github.com', e)
     )
+  )
+
+  // Sigstore's keys change now and then. They come from its own signed
+  // repository, starting from the root that ships with the app. Without an
+  // attestation there is nothing to check with them.
+  const trustedRoot =
+    attestations === null
+      ? null
+      : await getTrustedRoot({
+          cachePath: Path.join(app.getPath('userData'), 'sigstore'),
+        }).catch(e =>
+          Promise.reject(notChecked('tuf-repo-cdn.sigstore.dev', e))
+        )
+
+  const reason = verifyProvenance(
+    attestations,
+    { name, sha256 },
+    repository,
+    trustedRoot
+  )
+
+  if (reason !== null) {
+    throw new UpdateRefusedError(`${reason} Nothing was installed.`)
   }
 }
 
@@ -259,7 +308,7 @@ async function prepare(
   // version number and nothing that could name a path.
   if (valid(request.version) !== request.version) {
     return {
-      kind: 'failed',
+      kind: 'unusable',
       reason: `"${request.version}" is not a version number.`,
     }
   }
@@ -268,7 +317,7 @@ async function prepare(
   // at all is not left to it.
   if (!isNewerThanRunning(request.version, app.getVersion())) {
     return {
-      kind: 'failed',
+      kind: 'unusable',
       reason: `${
         request.version
       } is not newer than the running version, ${app.getVersion()}.`,
@@ -282,18 +331,15 @@ async function prepare(
     releaseAssets = await getReleaseAssets(request)
   } catch (e) {
     log.warn(`[updates] could not read the release ${request.version}`, e)
-    return {
-      kind: 'failed',
-      reason:
-        e instanceof UpdateRefusedError
-          ? e.message
-          : `The release ${request.version} could not be read from its source.`,
-    }
+    return failure(
+      e,
+      `The release ${request.version} could not be read from its source.`
+    )
   }
 
   const assets = findUpdateAssets(releaseAssets, __APP_NAME__, request.version)
   if (typeof assets === 'string') {
-    return { kind: 'failed', reason: assets }
+    return { kind: 'unusable', reason: assets }
   }
 
   await clearUpdatesDirectory()
@@ -322,6 +368,10 @@ async function prepare(
       )
     }
 
+    // Before the download, which is large and would be for nothing if this
+    // fails. It is the sum below that ties the package to what was attested.
+    await checkProvenance(request.sourceURL, assets.package.name, expected)
+
     const sha256 = createHash('sha256')
     const sha1 = createHash('sha1')
     const packagePath = Path.join(directory, assets.package.name)
@@ -340,8 +390,6 @@ async function prepare(
       )
     }
 
-    await checkProvenance(request.sourceURL, assets.package.name, actual)
-
     // The RELEASES file is ours, not the release's: it names the one package
     // that was checked, by the SHA-1 Squirrel checks it against once more.
     const { size } = await stat(packagePath)
@@ -357,14 +405,17 @@ async function prepare(
       log.warn(
         `[updates] refused the update to ${request.version}: ${e.message}`
       )
-      return { kind: 'failed', reason: e.message }
+    } else {
+      log.warn(
+        `[updates] could not download the update to ${request.version}`,
+        e
+      )
     }
 
-    log.warn(`[updates] could not download the update to ${request.version}`, e)
-    return {
-      kind: 'failed',
-      reason: `The update to ${request.version} could not be downloaded.`,
-    }
+    return failure(
+      e,
+      `The update to ${request.version} could not be downloaded.`
+    )
   }
 
   log.info(
@@ -379,9 +430,9 @@ async function prepare(
 /**
  * Download the full package of a newer release, check it against the sum
  * file of the same release and, on github.com, against its build attestation,
- * and hand Squirrel.Windows a feed of it. Squirrel
- * then reports through the usual auto updater events. Only one at a time, and
- * none while Squirrel still reads the feed of the last one.
+ * and hand Squirrel.Windows a feed of it. Squirrel then reports through the
+ * usual auto updater events. Only one at a time, and none while Squirrel still
+ * reads the feed of the last one.
  */
 export function prepareForgeUpdate(
   untrusted: unknown
@@ -390,15 +441,12 @@ export function prepareForgeUpdate(
 
   if (typeof request === 'string') {
     log.warn(`[updates] refused an update request: ${request}`)
-    return Promise.resolve({ kind: 'failed', reason: request })
+    return Promise.resolve({ kind: 'unusable', reason: request })
   }
 
   return gate.request(
     () => prepare(request),
-    () => ({
-      kind: 'failed',
-      reason: 'An update is already being applied.',
-    })
+    () => ({ kind: 'busy' })
   )
 }
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert'
+import { ipcRenderer } from 'electron'
 import {
   IUpdateState,
   updateStore,
@@ -201,6 +202,59 @@ describe('UpdateStore checking a forge', () => {
     assert.equal(seen[0].status, UpdateStatus.CheckingForUpdates)
     assert.equal(seen[0].forgeCheck, null)
     assert.deepEqual(seen.at(-1)?.forgeCheck, { kind: 'compared' })
+  })
+
+  describe('when it cannot update itself to the release', () => {
+    const realInvoke = ipcRenderer.invoke
+
+    /** What the main process says it made of each release. */
+    const answer = (...results: ReadonlyArray<unknown>) => {
+      const left = [...results]
+      ipcRenderer.invoke = (async () => left.shift()) as typeof realInvoke
+    }
+
+    /** The main process answers after the check itself is done. */
+    const checkAndSettle = async () => {
+      await check()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+
+    afterEach(() => {
+      ipcRenderer.invoke = realInvoke
+    })
+
+    it('says why, and has forgotten it once a later check succeeds', async () => {
+      stubForge({ [latest]: releaseTagged('v99.0.0') })
+      answer(
+        { kind: 'failed', reason: 'No answer.', retry: true },
+        { kind: 'started' }
+      )
+
+      await checkAndSettle()
+      const { status, forgeRelease, forgeUpdateFailure } = updateStore.state
+      assert.equal(status, UpdateStatus.UpdateAvailable)
+      assert.equal(forgeRelease?.name, 'Lodestone v99.0.0')
+      assert.equal(forgeUpdateFailure?.reason, 'No answer.')
+      assert.equal(forgeUpdateFailure?.retry, true)
+
+      await checkAndSettle()
+      assert.equal(updateStore.state.forgeUpdateFailure, null)
+    })
+
+    it('keeps to the plain notice where the release is no update for it', async () => {
+      stubForge({ [latest]: releaseTagged('v99.0.0') })
+      answer(
+        { kind: 'unusable', reason: 'It has no package.' },
+        { kind: 'unsupported' },
+        { kind: 'busy' }
+      )
+
+      for (let i = 0; i < 3; i++) {
+        await checkAndSettle()
+        assert.equal(updateStore.state.forgeRelease?.name, 'Lodestone v99.0.0')
+        assert.equal(updateStore.state.forgeUpdateFailure, null)
+      }
+    })
   })
 
   it('forgets a failure once update checks are switched off', async () => {

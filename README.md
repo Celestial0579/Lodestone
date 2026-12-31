@@ -124,13 +124,17 @@ github.com also from GitHub's asset storage), without the credentials of your
 accounts. It lands in a fresh folder under `%LOCALAPPDATA%\Lodestone\updates`
 and is removed once Squirrel is done with it. A release without these two
 files, a download redirected elsewhere and a package that does not match its
-sum are refused. Nothing is installed then, and the notice with a link to the
-release stays, so you can still update by hand.
+sum are refused. Nothing is installed then, and the main window and the About
+dialog say why. If a host just did not answer, the app goes on running as before
+and tries again at the next check, every four hours or when you choose **Check for
+Updates**. If the release itself did not check out, do not install it by hand
+unless you know why.
 
 For a repository on github.com, the package also needs GitHub's build
 attestation: a signed record, kept in the public log of Sigstore, that the
 release workflow of that repository built this very file from its `main` branch.
-Without one, or if it cannot be checked, the update is refused. For this the app
+Without one the update is refused, and it is not installed as long as that cannot
+be checked. For this the app
 asks `api.github.com` for the attestation and `tuf-repo-cdn.sigstore.dev` for
 Sigstore's current keys. The keys are fetched without the proxy settings of your
 system, so where only a proxy leads to the internet, update by hand.

@@ -166,8 +166,13 @@ export class About extends React.Component<IAboutProps> {
       )
     }
 
-    const { status, lastSuccessfulCheck, forgeRelease, forgeCheck } =
-      this.props.updateState
+    const {
+      status,
+      lastSuccessfulCheck,
+      forgeRelease,
+      forgeCheck,
+      forgeUpdateFailure,
+    } = this.props.updateState
 
     switch (status) {
       case UpdateStatus.CheckingForUpdates:
@@ -181,7 +186,9 @@ export class About extends React.Component<IAboutProps> {
               <LinkButton uri={forgeRelease.htmlURL}>
                 {forgeRelease.name}
               </LinkButton>{' '}
-              is available for download.
+              {forgeUpdateFailure === null
+                ? 'is available for download.'
+                : 'is available, but was not installed.'}
             </p>
           )
         }
@@ -250,7 +257,7 @@ export class About extends React.Component<IAboutProps> {
       )
     }
 
-    const { forgeCheck } = this.props.updateState
+    const { forgeCheck, forgeUpdateFailure } = this.props.updateState
 
     // Send the user to the dialog by the name its menu item and its title
     // give it. Neither says "Preferences": it is Options on Windows, the one
@@ -262,6 +269,17 @@ export class About extends React.Component<IAboutProps> {
         <DialogError>
           The last update check failed. {forgeCheck.reason} The repository to
           check is set under {settingsName}, Advanced, Updates.
+        </DialogError>
+      )
+    }
+
+    if (forgeUpdateFailure !== null) {
+      return (
+        <DialogError>
+          {forgeUpdateFailure.reason}{' '}
+          {forgeUpdateFailure.retry
+            ? 'Lodestone tries again by itself later, or when you check for updates.'
+            : 'Do not install it by hand unless you know why.'}
         </DialogError>
       )
     }

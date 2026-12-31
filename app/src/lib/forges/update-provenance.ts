@@ -93,18 +93,23 @@ function isProvenanceOf(payload: Buffer, name: string, sha256: string) {
 }
 
 /**
- * Check the attestations GitHub listed for a file. One that holds is enough.
+ * Check the attestations GitHub listed for a file, null if it has none. One that
+ * holds is enough.
  * Returns null if there is one, or the reason why the update is refused.
  */
 export function verifyProvenance(
   body: unknown,
   file: { readonly name: string; readonly sha256: string },
   repository: string,
-  trustedRoot: TrustedRoot
+  trustedRoot: TrustedRoot | null
 ): string | null {
   const attestations = isRecord(body) ? body.attestations : undefined
 
-  if (!Array.isArray(attestations) || attestations.length === 0) {
+  if (
+    !Array.isArray(attestations) ||
+    attestations.length === 0 ||
+    trustedRoot === null
+  ) {
     return `GitHub has no build attestation for ${file.name}.`
   }
 

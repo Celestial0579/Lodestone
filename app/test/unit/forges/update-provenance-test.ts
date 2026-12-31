@@ -97,6 +97,17 @@ describe('verifyProvenance', () => {
       /not from the release workflow/
     )
 
+  it('says so where GitHub has none, without needing the keys', () => {
+    assert.equal(
+      verifyProvenance(null, file, repository, null),
+      `GitHub has no build attestation for ${file.name}.`
+    )
+    assert.notEqual(
+      verifyProvenance(attestations(), file, repository, null),
+      null
+    )
+  })
+
   it('refuses the attestation of another file', () => {
     refused(attestations(), { ...file, sha256: 'a'.repeat(64) })
   })

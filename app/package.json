@@ -3,7 +3,7 @@
   "productName": "Lodestone",
   "bundleID": "de.firestrike.lodestone",
   "companyName": "Celestial0579",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "main": "./main.js",
   "repository": {
     "type": "git",

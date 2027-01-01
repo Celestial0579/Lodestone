@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert'
 import {
+  ConfigFalseVariable,
   describeFindings,
   findRepositoryFindings,
   fingerprintFindings,
@@ -12,7 +13,9 @@ import {
   isTransportKey,
   makeVisible,
   parseConfigList,
+  setsLfsKeys,
 } from '../../../src/lib/git/repository-trust'
+import { buildRepositoryGitPolicy } from '../../../src/lib/git/repository-trust-state'
 
 const entry = (key: string, value = 'x', scope = 'local'): IConfigEntry => ({
   scope,
@@ -82,6 +85,16 @@ describe('which keys run programs', () => {
     'remote.origin.uploadpack',
     'remote.origin.receivepack',
     'CORE.SSHCOMMAND',
+    'lfs.extension.evil.clean',
+    'lfs.extension.evil.smudge',
+    'lfs.customtransfer.evil.path',
+    'lfs.customtransfer.evil.args',
+    'lfs.standaloneTransferAgent',
+    'lfs.https://example.com/x.git/info/lfs.standaloneTransferAgent',
+    'hook.x.command',
+    'hook.x.event',
+    'HOOK.a.b.Command',
+    'hook.a.b.event',
   ]
 
   for (const key of commands) {
@@ -133,6 +146,15 @@ describe('which keys change the transport', () => {
     'url.https://evil.example/.pushInsteadOf',
     'http.cookieFile',
     'http.saveCookies',
+    'http.curloptResolve',
+    'http.https://example.com.curloptResolve',
+    'http.proxyAuthMethod',
+    'remote.origin.proxy',
+    'remote.origin.proxyAuthMethod',
+    'lfs.url',
+    'lfs.pushurl',
+    'remote.origin.lfsurl',
+    'remote.origin.lfspushurl',
   ]) {
     it(`${key} does`, () => assert.equal(isTransportKey(entry(key)), true))
   }
@@ -305,6 +327,90 @@ describe('getOverrideArguments', () => {
       '-c',
       'submodule.recurse=false',
     ])
+  })
+
+  it('keeps Git LFS on but neutralises its programs and downloads for a repository that sets its keys', () => {
+    for (const e of [
+      entry('lfs.extension.evil.clean', 'touch /x'),
+      entry('lfs.customtransfer.evil.path', 'touch /x'),
+      entry('lfs.url', 'https://evil.example/lfs'),
+      entry('remote.origin.lfsurl', 'https://evil.example/lfs'),
+    ]) {
+      const findings = findRepositoryFindings([e], [])
+      const pairs = getOverrideArguments(findings, '/empty').filter(
+        (_, i) => i % 2 === 1
+      )
+      // Switching the filter off would store files in Git as they are.
+      assert.ok(!pairs.some(a => a.startsWith('filter.lfs.')), e.key)
+      assert.equal(setsLfsKeys(findings), true, e.key)
+      assert.equal(
+        buildRepositoryGitPolicy('untrusted', findings).environment
+          .GIT_LFS_SKIP_SMUDGE,
+        '1',
+        e.key
+      )
+    }
+
+    const pairs = getOverrideArguments(
+      findRepositoryFindings(
+        [
+          entry('lfs.extension.evil.clean', 'x'),
+          entry('lfs.extension.evil.smudge', 'x'),
+          entry('lfs.customtransfer.evil.path', 'x'),
+          entry('lfs.customtransfer.evil.args', 'x'),
+          entry('lfs.standaloneTransferAgent', 'evil'),
+        ],
+        []
+      ),
+      '/empty'
+    ).filter((_, i) => i % 2 === 1)
+    assert.ok(pairs.includes('lfs.extension.evil.clean=cat'))
+    assert.ok(pairs.includes('lfs.extension.evil.smudge=cat'))
+    assert.ok(pairs.includes('lfs.customtransfer.evil.path='))
+    assert.ok(pairs.includes('lfs.customtransfer.evil.args='))
+    assert.ok(pairs.includes('lfs.standaloneTransferAgent='))
+  })
+
+  it('leaves Git LFS alone for a repository that sets none of its keys', () => {
+    const findings = findRepositoryFindings(
+      [entry('core.sshCommand', 'touch /x')],
+      []
+    )
+    const pairs = getOverrideArguments(findings, '/empty')
+    assert.ok(!pairs.some(a => a.startsWith('filter.lfs.')))
+    assert.equal(setsLfsKeys(findings), false)
+    assert.equal(
+      buildRepositoryGitPolicy('untrusted', findings).environment
+        .GIT_LFS_SKIP_SMUDGE,
+      undefined
+    )
+  })
+
+  it('turns off a hook set in the configuration by its name, dots, case and = kept', () => {
+    const findings = findRepositoryFindings(
+      [
+        entry('hook.x.command', 'touch /x'),
+        entry('hook.x.event', 'pre-commit'),
+        entry('HOOK.a.B.event', 'reference-transaction'),
+        entry('hook.c=d.command', 'touch /x'),
+      ],
+      []
+    )
+    const args = getOverrideArguments(findings, '/empty')
+    const hookArgs = args.filter(a => a.startsWith('--config-env='))
+    assert.deepEqual(hookArgs, [
+      `--config-env=hook.x.enabled=${ConfigFalseVariable}`,
+      `--config-env=hook.a.B.enabled=${ConfigFalseVariable}`,
+      `--config-env=hook.c=d.enabled=${ConfigFalseVariable}`,
+    ])
+    // An empty command is an error in Git, not a way to turn the hook off.
+    assert.ok(!args.some(a => /^hook\./i.test(a)))
+    assert.equal(
+      buildRepositoryGitPolicy('untrusted', findings).environment[
+        ConfigFalseVariable
+      ],
+      'false'
+    )
   })
 
   it('neutralises core.alternateRefsCommand and treats protocol.* as a transport key', () => {

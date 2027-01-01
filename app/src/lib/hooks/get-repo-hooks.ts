@@ -11,7 +11,8 @@ const isExecutable = (path: string) =>
     .then(() => true)
     .catch(() => false)
 
-const knownHooks = [
+/** The hooks Git runs, by name. */
+export const knownHooks: ReadonlyArray<string> = [
   'applypatch-msg',
   'pre-applypatch',
   'post-applypatch',

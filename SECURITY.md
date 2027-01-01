@@ -26,5 +26,6 @@ touching how access tokens are stored or which host they are sent to.
 
 Access tokens are held in the credential store your operating system provides,
 never in the repository or in plain files. Lodestone talks to the forge
-instances you sign in to and to the update source you configure, and to nothing
-else. It sends no telemetry.
+instances you sign in to and to the update source you configure. To check an
+update from github.com it also fetches the public keys of Sigstore. It talks to
+nothing else and sends no telemetry.

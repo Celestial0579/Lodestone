@@ -6,9 +6,11 @@
 
 import * as Path from 'path'
 import {
+  ConfigFalseVariable,
   getOverrideArguments,
   getTransportBlockKeys,
   IRepositoryFindings,
+  setsLfsKeys,
 } from './repository-trust'
 
 /** What may run in a repository. */
@@ -203,10 +205,40 @@ export function buildRepositoryGitPolicy(
     environment: {
       ...ProtocolEnvironment,
       ...(has(/^core\.gitproxy$/) ? { GIT_PROXY_COMMAND: '' } : {}),
+      // A repository that sets Git LFS's programs or server: git-lfs smudges
+      // what it has, writes a pointer for what it would have to download, and
+      // so connects to no server and starts no transfer agent.
+      ...(setsLfsKeys(findings) ? { GIT_LFS_SKIP_SMUDGE: '1' } : {}),
+      // The value the overrides give a hook set in the configuration.
+      [ConfigFalseVariable]: 'false',
     },
     overridesUploadPack: has(/^remote\..+\.uploadpack$/),
     overridesReceivePack: has(/^remote\..+\.receivepack$/),
   }
+}
+
+/**
+ * The arguments of every Git call that looks at a repository before it has a
+ * policy (the trust inspection, which runs Git directly and not through the
+ * policy). Such a call must not start anything the repository names: a
+ * `core.fsmonitor` program is started by `ls-files` as well as by `status`,
+ * so it is switched off along with the hooks and the untracked cache. Placed
+ * before the command, a `-c` wins over every file.
+ */
+export function getInspectionArguments(): ReadonlyArray<string> {
+  return [
+    '--no-pager',
+    '-c',
+    'safe.bareRepository=explicit',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    `core.hooksPath=${getEmptyHooksDirectory()}`,
+    '-c',
+    'core.untrackedCache=false',
+    '-c',
+    'submodule.recurse=false',
+  ]
 }
 
 /** What every Git run gets, trusted or not. */

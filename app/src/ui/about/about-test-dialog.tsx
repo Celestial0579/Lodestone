@@ -35,6 +35,7 @@ export class AboutTestDialog extends React.Component<
         forgeRelease: null,
         isForgeReleaseDismissed: false,
         forgeCheck: null,
+        forgeUpdateFailure: null,
         lastSuccessfulCheck: new Date(Date.now() - 1000 * 60 * 60),
         isX64ToARM64ImmediateAutoUpdate: false,
         newReleases: [],

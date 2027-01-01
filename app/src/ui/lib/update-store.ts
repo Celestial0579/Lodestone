@@ -36,6 +36,7 @@ import {
   isNewerRelease,
   parseUpdateSource,
 } from '../../lib/forges/update-source'
+import { IForgeUpdateFailure } from '../../lib/forges/update-guard'
 import { assertNever } from '../../lib/fatal-error'
 
 /** The last version a showcase was seen. */
@@ -105,6 +106,12 @@ export interface IUpdateState {
   isForgeReleaseDismissed: boolean
 
   /**
+   * Why the app did not update itself to `forgeRelease`, or null while it is at
+   * it, and where it cannot update itself in the first place.
+   */
+  forgeUpdateFailure: IForgeUpdateFailure | null
+
+  /**
    * How the most recent check of the forge repository ended, or null while
    * one is running and before the first. Whether the user is told "you have
    * the latest version" has to depend on this, because a check that failed has
@@ -122,6 +129,7 @@ class UpdateStore {
   private isX64ToARM64ImmediateAutoUpdate: boolean = false
   private forgeRelease: IForgeRelease | null = null
   private forgeCheck: ForgeCheckOutcome | null = null
+  private forgeUpdateFailure: IForgeUpdateFailure | null = null
 
   /** Is the most recent update check user initiated? */
   private userInitiatedUpdate = true
@@ -251,6 +259,7 @@ class UpdateStore {
         localStorage.getItem(dismissedForgeReleaseKey) ===
           this.forgeRelease.version.version,
       forgeCheck: this.forgeCheck,
+      forgeUpdateFailure: this.forgeUpdateFailure,
     }
   }
 
@@ -323,8 +332,8 @@ class UpdateStore {
    * Have the main process download the release, check it and hand it to the
    * auto updater, which then reports as it always does: the banner offers a
    * restart once the update is in place. Where the app cannot update itself,
-   * or the release does not check out, the notice with the link to the
-   * release stays, and the reason is logged.
+   * the notice with the link to the release stays. If the update failed, the
+   * notice says why, and the next check tries again.
    */
   private async updateFromForgeRelease(
     sourceURL: string,
@@ -337,10 +346,19 @@ class UpdateStore {
         assets: release.assets,
       })
 
-      if (result.kind === 'failed') {
+      if (result.kind === 'failed' || result.kind === 'unusable') {
         log.warn(
           `[updates] not updating to ${release.version}: ${result.reason}`
         )
+
+        // Unless a later check has found something else by now.
+        if (
+          result.kind === 'failed' &&
+          this.forgeRelease?.version.version === release.version.version
+        ) {
+          this.forgeUpdateFailure = result
+          this.emitDidChange()
+        }
       }
     } catch (e) {
       log.warn(`[updates] not updating to ${release.version}`, e)
@@ -373,6 +391,7 @@ class UpdateStore {
     // What the previous check came to says nothing about this one, and an old
     // failure shown next to "Checking for updates" would read as a new one.
     this.forgeCheck = null
+    this.forgeUpdateFailure = null
     this.status = UpdateStatus.CheckingForUpdates
     this.emitDidChange()
 

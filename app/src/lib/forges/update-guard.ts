@@ -17,6 +17,17 @@ export interface IForgeUpdateRequest {
   readonly assets: ReadonlyArray<IReleaseAsset>
 }
 
+/** Why the app did not update itself to a release it found. */
+export interface IForgeUpdateFailure {
+  /** Fit to show the user. */
+  readonly reason: string
+  /**
+   * Whether the next check may succeed, as when a host did not answer. If not,
+   * the release itself did not check out.
+   */
+  readonly retry: boolean
+}
+
 /**
  * Whether `version` is a newer version than the one that is running. The main
  * process decides this itself rather than leaving it to Squirrel.Windows, so an

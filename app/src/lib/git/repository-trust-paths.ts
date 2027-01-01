@@ -35,6 +35,7 @@ import { lstat, mkdir, open, readdir, readFile } from 'fs/promises'
 import type { Stats } from 'fs'
 import { tmpdir } from 'os'
 import * as Path from 'path'
+import { getInspectionArguments } from './repository-trust-state'
 
 /** Longest file read. */
 const MaxBytes = 1024 * 1024
@@ -956,15 +957,10 @@ async function scanDotGit(scan: IScan, dotGit: string) {
 
 /** Where populated submodules are, from the index: the gitlinks. */
 async function gitlinkPaths(folder: string): Promise<ReadonlyArray<string>> {
+  // ls-files starts the repository's core.fsmonitor program unless it is
+  // switched off: this runs before the user has been asked anything.
   const staged = await exec(
-    [
-      '--no-pager',
-      '-c',
-      'safe.bareRepository=explicit',
-      'ls-files',
-      '--stage',
-      '-z',
-    ],
+    [...getInspectionArguments(), 'ls-files', '--stage', '-z'],
     folder
   ).catch(() => null)
 

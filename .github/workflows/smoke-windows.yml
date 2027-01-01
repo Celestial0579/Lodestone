@@ -5,7 +5,9 @@ name: Smoke test the Windows setup
 # repository on GitHub, that an update from the last release leaves exactly
 # one Start menu shortcut, both by running the new setup over it and through
 # Update.exe, that the app updates itself from a release that checks out and
-# from no other, and that uninstalling takes the app back off again.
+# from no other, that the last release updates itself to this build, that this
+# build updates itself from the real latest release on GitHub once Sigstore can
+# be reached, and that uninstalling takes the app back off again.
 #
 # Run by hand, it tests the installers "Build the Windows setup" left in a
 # given run. On a pull request that touches the setup, it builds them first.
@@ -34,6 +36,8 @@ permissions:
 env:
   # The release an update is tested from.
   FORMER_RELEASE: v1.0.1
+  # The last release, whose own self-update has to accept this build.
+  LAST_RELEASE: v1.0.10
   PUBLISHER: Celestial0579
 
 jobs:
@@ -397,11 +401,11 @@ jobs:
           npm install --prefix "$env:RUNNER_TEMP\playwright" --no-save --no-audit --no-fund playwright-core@1.58.2
 
           @'
-          function Test-SelfUpdate($mode, $expect, $version) {
+          function Test-SelfUpdate($mode, $expect, $version, $release = "$env:RUNNER_TEMP\release", $next = $env:NEXT_VERSION) {
             $log = "$env:RUNNER_TEMP\release-server-$mode.log"
-            $server = Start-Process node -ArgumentList '.github/smoke/release-server.js', '8443', "$env:RUNNER_TEMP\release-server.pfx", $env:PFX_PASS, "$env:RUNNER_TEMP\release", $env:NEXT_VERSION, $mode, $log -PassThru -WindowStyle Hidden
+            $server = Start-Process node -ArgumentList '.github/smoke/release-server.js', '8443', "$env:RUNNER_TEMP\release-server.pfx", $env:PFX_PASS, $release, $next, $mode, $log -PassThru -WindowStyle Hidden
             Start-Sleep 2
-            node .github/smoke/self-update.js "$env:RUNNER_TEMP\playwright" "$env:LOCALAPPDATA\Lodestone\app-$version\Lodestone.exe" 'https://localhost:8443/Celestial0579/Lodestone' $expect $env:NEXT_VERSION "$env:LOCALAPPDATA\Lodestone\logs"
+            node .github/smoke/self-update.js "$env:RUNNER_TEMP\playwright" "$env:LOCALAPPDATA\Lodestone\app-$version\Lodestone.exe" 'https://localhost:8443/Celestial0579/Lodestone' $expect $next "$env:LOCALAPPDATA\Lodestone\logs"
             $code = $LASTEXITCODE
             Stop-App
             Stop-Process $server.Id -Force
@@ -440,6 +444,100 @@ jobs:
           . "$env:RUNNER_TEMP\smoke.ps1"
           Uninstall-App
           if (Test-Path "$env:LOCALAPPDATA\Lodestone\updates") { throw 'uninstalling left the updates folder' }
+
+      # What everyone on the last release goes through: its self-update takes
+      # this build from the release server.
+      - name: Let the last release update itself to the build under test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . "$env:RUNNER_TEMP\smoke.ps1"
+          $last = $env:LAST_RELEASE.TrimStart('v')
+          if ([version]($env:VERSION -split '-')[0] -le [version]$last) {
+            "$env:VERSION is not newer than $last, there is nothing to update to"
+            exit 0
+          }
+          gh release download $env:LAST_RELEASE --repo $env:GITHUB_REPOSITORY --dir last --pattern LodestoneSetup-x64.exe --pattern SHA256SUMS.txt
+          $sum = (Select-String -Path last\SHA256SUMS.txt -SimpleMatch 'LodestoneSetup-x64.exe').Line.Split(' ')[0]
+          if ((Get-FileHash last\LodestoneSetup-x64.exe -Algorithm SHA256).Hash.ToLower() -ne $sum) { throw 'the setup of the last release does not match its sum' }
+          Install-Setup last\LodestoneSetup-x64.exe $last
+          Test-SelfUpdate good updated $last (Resolve-Path setup).Path $env:VERSION
+          Assert-Installed
+          "$last updated itself to $env:VERSION"
+          Uninstall-App
+
+      # The build attestation (#23) only exists on github.com, so the release
+      # server cannot stand in for it. Here the code of this build, with a lower
+      # version written into it, finds the real latest release. While Sigstore's
+      # keys cannot be fetched it must say so, install nothing and go on running;
+      # after that the same app updates itself at its next check.
+      - name: Update itself from GitHub, first without a way to Sigstore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . "$env:RUNNER_TEMP\smoke.ps1"
+          # The app asks without an account, and runners share their addresses.
+          $left = (Invoke-RestMethod https://api.github.com/rate_limit).resources.core.remaining
+          if ($left -lt 15) {
+            "::warning::GitHub answers only $left more requests from this address. The update from GitHub was not tested, run this again."
+            exit 0
+          }
+
+          $low = '1.0.2'
+          $latest = (gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName).TrimStart('v')
+          $feed = New-Item -ItemType Directory "$env:RUNNER_TEMP\relabelled" -Force
+          $package = "$feed\Lodestone-$low-full.nupkg"
+          Copy-Item "setup\Lodestone-$env:VERSION-full.nupkg" $package
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          $zip = [System.IO.Compression.ZipFile]::Open($package, 'Update')
+          $entries = @($zip.Entries | Where-Object {
+            $_.FullName -like '*.nuspec' -or $_.FullName -match '/resources/app/(package\.json|main\.js|renderer\.js)$'
+          })
+          if ($entries.Count -ne 4) { throw "expected 4 files to relabel, found: $($entries.FullName -join ', ')" }
+          foreach ($entry in $entries) {
+            $reader = [System.IO.StreamReader]::new($entry.Open(), $utf8)
+            $text = $reader.ReadToEnd()
+            $reader.Dispose()
+            # The main process asks Electron, which reads package.json.
+            if (-not $text.Contains($env:VERSION) -and $entry.Name -ne 'main.js') { throw "$($entry.FullName) does not name $env:VERSION" }
+            $name = $entry.FullName
+            $entry.Delete()
+            $writer = [System.IO.StreamWriter]::new($zip.CreateEntry($name).Open(), $utf8)
+            $writer.Write($text.Replace($env:VERSION, $low))
+            $writer.Dispose()
+          }
+          $zip.Dispose()
+          '{0} {1} {2}' -f (Get-FileHash $package -Algorithm SHA1).Hash, (Split-Path $package -Leaf), (Get-Item $package).Length |
+            Set-Content "$feed\RELEASES" -Encoding ascii
+
+          Install-Setup former\LodestoneSetup-x64.exe $env:FORMER_RELEASE.TrimStart('v')
+          $p = Start-Process "$env:LOCALAPPDATA\Lodestone\Update.exe" -ArgumentList "--update=$feed" -PassThru
+          $null = $p.Handle
+          $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "Update.exe exited with $($p.ExitCode)" }
+          Start-Sleep 20
+          Stop-App
+
+          $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
+          Copy-Item $hosts "$env:RUNNER_TEMP\hosts" -Force
+          Set-Content "$env:RUNNER_TEMP\unblock.ps1" @"
+          Copy-Item '$env:RUNNER_TEMP\hosts' '$hosts' -Force
+          Clear-DnsClientCache
+          'Sigstore can be reached again'
+          "@
+          try {
+            Add-Content $hosts "`r`n127.0.0.1 tuf-repo-cdn.sigstore.dev"
+            Clear-DnsClientCache
+            node .github/smoke/self-update.js "$env:RUNNER_TEMP\playwright" "$env:LOCALAPPDATA\Lodestone\app-$low\Lodestone.exe" "https://github.com/$env:GITHUB_REPOSITORY" 'because tuf-repo-cdn.sigstore.dev did not answer' $latest "$env:LOCALAPPDATA\Lodestone\logs" "$env:RUNNER_TEMP\unblock.ps1"
+            $code = $LASTEXITCODE
+          } finally {
+            Copy-Item "$env:RUNNER_TEMP\hosts" $hosts -Force
+          }
+          Stop-App
+          if ($code -ne 0) { throw 'the update from GitHub did not go as expected' }
+          "this build updated itself to the attested release $latest"
+          Uninstall-App
 
       - name: Remove the certificate of the release server
         if: always()

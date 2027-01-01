@@ -1,5 +1,10 @@
 {
   "releases": {
+    "1.0.11": [
+      "[New] Before Lodestone updates itself from a repository on github.com, it checks GitHub's signed build attestation: the package must have been built by the release workflow of that repository. An update without one is not installed, even if its SHA-256 matches the release",
+      "[Improved] When an update could not be installed, the main window and the About dialog now say why. If GitHub or Sigstore just did not answer, the app keeps running and tries again at the next check",
+      "[Improved] A release that did not check out is no longer offered as available for download"
+    ],
     "1.0.10": [
       "[Fixed] Adding or opening a repository no longer runs the command in its core.fsmonitor setting before you have answered whether you trust it, nor after you said no",
       "[Fixed] The trust question now also covers programs that Git LFS starts from the repository's configuration, and hooks defined in the configuration. In an untrusted repository they are switched off, and Git LFS downloads nothing",

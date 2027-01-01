@@ -3870,12 +3870,14 @@ export class App extends React.Component<IAppProps, IAppState> {
     ) {
       banner = this.renderUpdateBanner()
     } else {
-      const { forgeRelease, isForgeReleaseDismissed } = this.state.updateState
+      const { forgeRelease, forgeUpdateFailure, isForgeReleaseDismissed } =
+        this.state.updateState
 
       if (forgeRelease !== null && !isForgeReleaseDismissed) {
         banner = (
           <NewerReleaseBanner
             release={forgeRelease}
+            failure={forgeUpdateFailure}
             onDismissed={this.onNewerReleaseDismissed}
             key={'newer-release'}
           />

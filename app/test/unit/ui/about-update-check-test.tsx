@@ -45,6 +45,7 @@ const stateAfter = (
   forgeRelease: null,
   isForgeReleaseDismissed: false,
   forgeCheck,
+  forgeUpdateFailure: null,
 })
 
 const noop = () => {}
@@ -195,6 +196,40 @@ describe('About dialog after an update check', () => {
           .getByRole('link', { name: 'Lodestone v99.0.0' })
           .getAttribute('href'),
         'https://github.com/team/lodestone/releases/tag/v99.0.0'
+      )
+    })
+
+    it('says why it was not installed, and lets the user try again', () => {
+      const view = renderAbout({
+        ...found,
+        forgeUpdateFailure: {
+          reason: 'api.github.com did not answer.',
+          retry: true,
+        },
+      })
+
+      assert.match(text(view), /is available, but was not installed\./)
+      assert.match(
+        screen.getByRole('alert').textContent ?? '',
+        /api\.github\.com did not answer\. Lodestone tries again by itself later/
+      )
+      assert.equal(checkButton().hasAttribute('disabled'), false)
+      assert.notEqual(checkButton().getAttribute('aria-disabled'), 'true')
+    })
+
+    it('warns of a release that was refused', () => {
+      const view = renderAbout({
+        ...found,
+        forgeUpdateFailure: {
+          reason: 'It has no build attestation.',
+          retry: false,
+        },
+      })
+
+      assert.doesNotMatch(text(view), /available for download/)
+      assert.match(
+        screen.getByRole('alert').textContent ?? '',
+        /It has no build attestation\. Do not install it by hand unless you know why\./
       )
     })
 

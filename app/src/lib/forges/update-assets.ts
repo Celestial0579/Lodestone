@@ -8,7 +8,8 @@
  * the asset storage that host is known to hand downloads to, and only if its
  * SHA-256 is the one `SHA256SUMS.txt` of the same release lists for it. The
  * builds are unsigned (#23), so this protects against corrupted and swapped
- * downloads, not against whoever can publish releases in that repository.
+ * downloads, not against whoever can publish releases in that repository. For
+ * a repository on github.com, update-provenance.ts closes that gap.
  * Which repository that is, the user chooses in Options.
  */
 

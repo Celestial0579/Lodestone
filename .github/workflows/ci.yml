@@ -21,6 +21,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     env:
       # getShellEnv asks the user's login shell what environment it hands to a
@@ -102,6 +103,8 @@ jobs:
   # job above.
   windows:
     runs-on: windows-latest
+    # A run takes about 15 minutes. Without a limit a stuck test holds it for six hours.
+    timeout-minutes: 45
 
     steps:
       # The runner's git turns line endings into CRLF on checkout. The fixtures

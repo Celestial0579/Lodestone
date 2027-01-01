@@ -86,8 +86,30 @@ interface IFixture {
 }
 
 /** A repository with a commit, a change in its work tree, and a local bare remote one commit ahead. */
+/**
+ * An empty GnuPG home that starts no background process. An untrusted
+ * repository that asks for signed commits gets the user's own gpg, and on the
+ * hosted Windows runners that one waited forever for the agent it had started.
+ */
+async function isolateGnuPG(t: TestContext, base: string) {
+  const home = join(base, 'gnupg')
+  await mkdir(home, { mode: 0o700 })
+  await writeFile(join(home, 'gpg.conf'), 'batch\nno-tty\nno-autostart\n')
+
+  const previous = process.env.GNUPGHOME
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env.GNUPGHOME
+    } else {
+      process.env.GNUPGHOME = previous
+    }
+  })
+  process.env.GNUPGHOME = shPath(home)
+}
+
 async function fixture(t: TestContext): Promise<IFixture> {
   const base = await createTempDirectory(t)
+  await isolateGnuPG(t, base)
   const path = join(base, 'work')
   const remotePath = join(base, 'remote.git')
   const other = join(base, 'other')

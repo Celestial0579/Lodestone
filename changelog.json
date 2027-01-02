@@ -1,5 +1,8 @@
 {
   "releases": {
+    "1.0.12": [
+      "[Improved] Security updates for packages that Lodestone uses: cross-spawn, DOMPurify, js-yaml, minimatch, semver and ws"
+    ],
     "1.0.11": [
       "[New] Before Lodestone updates itself from a repository on github.com, it checks GitHub's signed build attestation: the package must have been built by the release workflow of that repository. An update without one is not installed, even if its SHA-256 matches the release",
       "[Improved] When an update could not be installed, the main window and the About dialog now say why. If GitHub or Sigstore just did not answer, the app keeps running and tries again at the next check",

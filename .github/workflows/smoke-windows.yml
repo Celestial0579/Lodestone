@@ -37,7 +37,7 @@ env:
   # The release an update is tested from.
   FORMER_RELEASE: v1.0.1
   # The last release, whose own self-update has to accept this build.
-  LAST_RELEASE: v1.0.10
+  LAST_RELEASE: v1.0.11
   PUBLISHER: Celestial0579
 
 jobs:
